@@ -1867,13 +1867,40 @@ func TestGatewayCallbackDiscoveryUsesSelectedDockerDaemon(t *testing.T) {
 	if got, err := m.gatewayCallbackHost(t.Context(), "unix:///tmp/selected.sock"); err != nil || got != "192.168.5.2" {
 		t.Fatalf("callback = %q, %v", got, err)
 	}
-	m.GOOS = "linux"
-	m.RunCommand = func(context.Context, string, []string, []string) ([]byte, error) {
-		t.Fatal("native Linux must not need DNS probe")
-		return nil, nil
-	}
-	if got, err := m.gatewayCallbackHost(t.Context(), "unix:///tmp/selected.sock"); err != nil || got != "127.0.0.1" {
-		t.Fatalf("Linux callback = %q, %v", got, err)
+}
+
+func TestLinuxGatewayCallbackDependsOnDockerEngine(t *testing.T) {
+	const selected = "unix:///tmp/selected.sock"
+	infoErr := errors.New("daemon unavailable")
+	for _, test := range []struct {
+		name, operatingSystem, want string
+		infoErr                     error
+		wantProbe                   bool
+	}{
+		{name: "native engine", operatingSystem: "Ubuntu 24.04.3 LTS\n", want: "127.0.0.1"},
+		{name: "Docker Desktop", operatingSystem: "Docker Desktop\n", want: "192.168.65.254", wantProbe: true},
+		{name: "engine lookup fails", infoErr: infoErr},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			probed := false
+			m := Manager{GOOS: "linux", RunCommand: func(_ context.Context, name string, args, env []string) ([]byte, error) {
+				if name != "docker" || !reflect.DeepEqual(env, []string{"DOCKER_HOST=" + selected}) {
+					t.Fatalf("wrong Docker scope: %s %v", name, env)
+				}
+				if reflect.DeepEqual(args, []string{"info", "--format", "{{.OperatingSystem}}"}) {
+					return []byte(test.operatingSystem), test.infoErr
+				}
+				if len(args) == 0 || args[0] != "run" {
+					t.Fatalf("unexpected Docker command: %v", args)
+				}
+				probed = true
+				return []byte("Name: host.docker.internal\nAddress: 192.168.65.254\n"), nil
+			}}
+			got, err := m.gatewayCallbackHost(t.Context(), selected)
+			if !errors.Is(err, test.infoErr) || got != test.want || probed != test.wantProbe {
+				t.Fatalf("callback = %q, probed = %t, error = %v", got, probed, err)
+			}
+		})
 	}
 }
 

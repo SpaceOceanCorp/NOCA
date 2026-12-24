@@ -1855,16 +1855,27 @@ func (m *Manager) prepareGatewayStart(ctx context.Context, v *Manifest) error {
 	return m.validateStartCredentialsAndConfig(ctx, *v)
 }
 
-// Docker's v0.1 supervisor uses host networking. On macOS this is the Linux
-// VM's host, so loopback does not reach the native gateway. A numeric endpoint
-// also lets the driver supply host.openshell.internal to workload networking.
+// dockerDesktopOperatingSystem is what `docker info` reports for Docker Desktop
+// on every platform, including through its WSL2 integration.
+const dockerDesktopOperatingSystem = "Docker Desktop"
+
+// Docker's v0.1 supervisor uses host networking. On macOS, and with Docker
+// Desktop on Linux or WSL2, this is the host network of the engine's own VM, so
+// loopback does not reach the native gateway. A numeric endpoint also lets the
+// driver supply host.openshell.internal to workload networking.
 // dockerDNSProbeImage is the official BusyBox 1.38.0-glibc multiarch index.
 // The disposable probe has no mounts, credentials, capabilities, or writable root.
 const dockerDNSProbeImage = "docker.io/library/busybox@sha256:99813cb178ace2cd9c6c53ee3bddef5d2f5708aa438335111d7a9e3c5e1aaebe"
 
 func (m *Manager) gatewayCallbackHost(ctx context.Context, dockerHost string) (string, error) {
 	if m.GOOS != "darwin" {
-		return "127.0.0.1", nil
+		out, err := m.RunCommand(ctx, "docker", []string{"info", "--format", "{{.OperatingSystem}}"}, []string{"DOCKER_HOST=" + dockerHost})
+		if err != nil {
+			return "", fmt.Errorf("identify Docker engine at %s: %w", dockerHost, err)
+		}
+		if strings.TrimSpace(string(out)) != dockerDesktopOperatingSystem {
+			return "127.0.0.1", nil
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
